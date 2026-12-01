@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { CheckCircle2, CheckCircle, PlusCircle, Trash2, ArrowRightCircle, XCircle, Clock, Zap, AlertTriangle, Pencil } from 'lucide-react';
-import { getTodayDateString, addDays, DAYS, TIME_SLOTS } from '../utils/constants';
+import { CheckCircle2, CheckCircle, PlusCircle, Trash2, ArrowRightCircle, XCircle, Clock, Zap, AlertTriangle, Pencil, ChevronLeft, ChevronRight } from 'lucide-react';
+import { getTodayDateString, getStartOfWeek, addDays, DAYS, TIME_SLOTS } from '../utils/constants';
 import { useApp } from '../App';
 import PomodoroTimer from './PomodoroTimer';
 import { doc, updateDoc, increment } from 'firebase/firestore';
@@ -9,8 +9,19 @@ import { db, auth } from '../firebase';
 export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, fixedSchedule, goldenTime }) {
     const { showToast } = useApp();
     const today = getTodayDateString();
+    const [weekStart, setWeekStart] = useState(getStartOfWeek(new Date(today)));
+    const [selectedDate, setSelectedDate] = useState(today);
     const [nt, setNt] = useState('');
-    const todos = dailyPlans[today]?.todos || [];
+    const isToday = selectedDate === today;
+    const todos = dailyPlans[selectedDate]?.todos || [];
+
+    const weekDates = useMemo(() => (
+        Array.from({ length: 7 }, (_, i) => {
+            const d = new Date(weekStart);
+            d.setDate(d.getDate() + i);
+            return getTodayDateString(d);
+        })
+    ), [weekStart]);
 
     // 완료 시간 입력 모달 상태
     const [completionModal, setCompletionModal] = useState(null); // { id, task, defaultDuration }
@@ -35,11 +46,12 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
         if (newDuration <= 0) { showToast('1분 이상 입력해 주세요!', 'error'); return; }
 
         setDailyPlans(prev => {
-            const next = JSON.parse(JSON.stringify(prev));
-            const idx = next[today].todos.findIndex(t => t.id === editModal.id);
+            const next = prev ? JSON.parse(JSON.stringify(prev)) : {};
+            if (!next[selectedDate]?.todos) return next;
+            const idx = next[selectedDate].todos.findIndex(t => t.id === editModal.id);
             if (idx !== -1) {
-                next[today].todos[idx].task = editTaskName.trim();
-                next[today].todos[idx].duration = newDuration;
+                next[selectedDate].todos[idx].task = editTaskName.trim();
+                next[selectedDate].todos[idx].duration = newDuration;
             }
             return next;
         });
@@ -49,10 +61,14 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
 
     const add = () => {
         if(!nt.trim()) return;
-        const newPlans = {...dailyPlans};
-        if(!newPlans[today]) newPlans[today] = { todos: [], checklist: [false, false, false], reflection: {} };
-        newPlans[today].todos.push({ id: Date.now(), task: nt, duration: 15, status: 'pending', aiScheduled: false });
-        setDailyPlans(newPlans);
+        const content = nt.trim();
+        setDailyPlans(prev => {
+            const next = prev ? JSON.parse(JSON.stringify(prev)) : {};
+            if(!next[selectedDate]) next[selectedDate] = { todos: [], checklist: [false, false, false], reflection: {} };
+            if(!next[selectedDate].todos) next[selectedDate].todos = [];
+            next[selectedDate].todos.push({ id: Date.now(), task: content, duration: 15, status: 'pending', aiScheduled: false });
+            return next;
+        });
         setNt('');
     };
 
@@ -74,11 +90,12 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
 
         // 1. 과제 상태를 done으로 변경 + duration을 실제 소요 시간으로 업데이트
         setDailyPlans(prev => {
-            const next = JSON.parse(JSON.stringify(prev));
-            const targetIndex = next[today].todos.findIndex(t => t.id === taskId);
+            const next = prev ? JSON.parse(JSON.stringify(prev)) : {};
+            if (!next[selectedDate]?.todos) return next;
+            const targetIndex = next[selectedDate].todos.findIndex(t => t.id === taskId);
             if (targetIndex === -1) return next;
-            next[today].todos[targetIndex].status = 'done';
-            next[today].todos[targetIndex].duration = minutes;
+            next[selectedDate].todos[targetIndex].status = 'done';
+            next[selectedDate].todos[targetIndex].duration = minutes;
             return next;
         });
 
@@ -104,26 +121,28 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
         const oldStatus = taskObjToUpdate.status;
 
         setDailyPlans(prev => {
-            const next = JSON.parse(JSON.stringify(prev));
-            const targetIndex = next[today].todos.findIndex(t => t.id === id);
+            const next = prev ? JSON.parse(JSON.stringify(prev)) : {};
+            if (!next[selectedDate]?.todos) return next;
+            const targetIndex = next[selectedDate].todos.findIndex(t => t.id === id);
             if (targetIndex === -1) return next;
             
-            const taskObj = next[today].todos[targetIndex];
+            const taskObj = next[selectedDate].todos[targetIndex];
             taskObj.status = newStatus;
 
-            // 만약 'postponed'(미루기) 상태가 되었다면, 내일 날짜로 과제를 복제합니다.
+            // 만약 'postponed'(미루기) 상태가 되었다면, 다음 날짜로 과제를 복제합니다.
             if (newStatus === 'postponed') {
-                const tomorrow = addDays(today, 1);
-                if (!next[tomorrow]) next[tomorrow] = { todos: [], checklist: [false,false,false], reflection: {} };
+                const nextDay = addDays(selectedDate, 1);
+                if (!next[nextDay]) next[nextDay] = { todos: [], checklist: [false,false,false], reflection: {} };
+                if (!next[nextDay].todos) next[nextDay].todos = [];
                 
                 // 원본 ID 추출 (postponed- 접두사 체이닝 방지)
                 const originId = taskObj.id.toString().replace(/^(postponed-)+/, '');
                 const postponedId = `postponed-${originId}`;
                 
-                // 내일에 중복 항목이 있는지 확인 후 없으면 추가
-                const isDupe = next[tomorrow].todos.some(t => t.id === postponedId);
+                // 다음 날에 중복 항목이 있는지 확인 후 없으면 추가
+                const isDupe = next[nextDay].todos.some(t => t.id === postponedId);
                 if (!isDupe) {
-                    next[tomorrow].todos.push({
+                    next[nextDay].todos.push({
                         ...taskObj,
                         id: postponedId,
                         status: 'pending',
@@ -147,7 +166,7 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
             }
         }
 
-        if (newStatus === 'postponed') showToast('일정을 내일로 미뤘습니다. 내일 꼭 해결해 보아요!', 'info');
+        if (newStatus === 'postponed') showToast(isToday ? '일정을 내일로 미뤘습니다. 내일 꼭 해결해 보아요!' : '일정을 다음 날로 미뤘습니다.', 'info');
         if (newStatus === 'failed') showToast('아쉽게 못했군요. 다음엔 꼭 성공하길!', 'error');
     };
 
@@ -155,8 +174,9 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
         const taskToDelete = todos.find(t => t.id === id);
 
         setDailyPlans(prev => {
-            const next = JSON.parse(JSON.stringify(prev));
-            next[today].todos = next[today].todos.filter(t => t.id !== id);
+            const next = prev ? JSON.parse(JSON.stringify(prev)) : {};
+            if (!next[selectedDate]?.todos) return next;
+            next[selectedDate].todos = next[selectedDate].todos.filter(t => t.id !== id);
             return next;
         });
 
@@ -241,13 +261,51 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
 
     return (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 animate-fade-in">
-            <div className="lg:col-span-2 bg-white p-8 rounded-[32px] shadow-xl border-t-8 border-emerald-400">
-                <h2 className="text-3xl font-black mb-2 flex items-center gap-3 text-slate-800">
-                    <CheckCircle2 className="text-emerald-500" size={36}/> 오늘의 실천 계획
-                </h2>
+            <div className="lg:col-span-2 bg-white p-5 sm:p-8 rounded-[32px] shadow-xl border-t-8 border-emerald-400">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4 gap-4">
+                    <h2 className="text-3xl font-black flex items-center gap-3 text-slate-800">
+                        <CheckCircle2 className="text-emerald-500" size={36}/> 오늘의 실천 계획
+                    </h2>
+                    <div className="flex items-center justify-between sm:justify-start gap-2 bg-slate-100 p-1.5 rounded-xl w-full sm:w-auto">
+                        <button onClick={() => { const d = new Date(weekStart); d.setDate(d.getDate() - 7); setWeekStart(d); }} className="p-2 hover:bg-white rounded-lg transition"><ChevronLeft size={18}/></button>
+                        <span className="text-xs font-black flex-1 sm:flex-none sm:w-24 text-center text-slate-600">{weekStart.getMonth() + 1}월 {weekStart.getDate()}일 주</span>
+                        <button onClick={() => { const d = new Date(weekStart); d.setDate(d.getDate() + 7); setWeekStart(d); }} className="p-2 hover:bg-white rounded-lg transition"><ChevronRight size={18}/></button>
+                    </div>
+                </div>
+
+                {/* 날짜 선택 토글 버튼 (성찰일지 스타일) */}
+                <div className="flex gap-2 overflow-x-auto pb-4 mb-4 no-scrollbar">
+                    {weekDates.map((d, idx) => {
+                        const dayTodos = dailyPlans?.[d]?.todos || [];
+                        const hasTodos = dayTodos.length > 0;
+                        const allDone = hasTodos && dayTodos.every(t => t.status === 'done');
+                        const pendingCount = dayTodos.filter(t => t.status === 'pending').length;
+                        return (
+                            <button
+                                key={d}
+                                onClick={() => setSelectedDate(d)}
+                                className={`flex-shrink-0 px-4 sm:px-5 py-2.5 sm:py-3 rounded-2xl text-xs font-black transition-all border-2 ${
+                                    selectedDate === d
+                                        ? 'bg-emerald-500 text-white border-emerald-500 shadow-lg'
+                                        : 'bg-slate-50 text-slate-500 border-transparent hover:border-emerald-200'
+                                }`}
+                            >
+                                <div>{d.slice(5).replace('-', '/')} ({DAYS[idx]}) {d === today && '오늘'}</div>
+                                {allDone && <div className="mt-1 text-center">✅</div>}
+                                {!allDone && pendingCount > 0 && (
+                                    <div className={`mt-1 text-[10px] font-black text-center ${selectedDate === d ? 'text-emerald-100' : 'text-amber-500'}`}>
+                                        남음 {pendingCount}
+                                    </div>
+                                )}
+                            </button>
+                        );
+                    })}
+                </div>
+
                 <p className="text-sm font-bold text-slate-400 mb-6">할 일을 마쳤다면 초록색 체크를, 미루고 싶다면 노란색 화살표를 눌러주세요.</p>
                 
-                {/* 오늘의 가용시간 정보 카드 */}
+                {/* 오늘의 가용시간 정보 카드 (오늘 날짜 선택 시에만 표시) */}
+                {isToday && (
                 <div className={`p-5 rounded-2xl mb-8 border-2 ${todayTimeInfo.isOverPlanned ? 'bg-red-50 border-red-200' : 'bg-violet-50 border-violet-100'}`}>
                     <div className="flex items-center gap-2 mb-3">
                         {todayTimeInfo.isOverPlanned 
@@ -283,6 +341,7 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
                         <p className="text-xs font-bold text-violet-500 mt-3 text-center">아직 <strong>{formatTime(todayTimeInfo.freeMin)}</strong>의 여유 시간이 있어요! 💪</p>
                     )}
                 </div>
+                )}
                 
                 <div className="space-y-4 mb-10">
                     {todos.map(t => {
@@ -291,8 +350,8 @@ export default function DailyPlanner({ dailyPlans, setDailyPlans, userProfile, f
                             <div key={t.id} className={`flex flex-col sm:flex-row sm:items-center justify-between p-5 rounded-2xl border-l-8 transition-all gap-4 ${s.c}`}>
                                 <div className="flex flex-col">
                                     <span className={`text-lg font-black ${s.t}`}>{t.task}</span>
-                                    {t.status === 'postponed' && <span className="text-xs font-bold text-amber-500 mt-1">내일 날짜로 과제가 넘어갔습니다.</span>}
-                                    {t.status === 'failed' && <span className="text-xs font-bold text-red-400 mt-1">오늘은 실천하지 못했습니다.</span>}
+                                    {t.status === 'postponed' && <span className="text-xs font-bold text-amber-500 mt-1">{isToday ? '내일 날짜로 과제가 넘어갔습니다.' : '다음 날짜로 과제가 넘어갔습니다.'}</span>}
+                                    {t.status === 'failed' && <span className="text-xs font-bold text-red-400 mt-1">{isToday ? '오늘은 실천하지 못했습니다.' : '실천하지 못했습니다.'}</span>}
                                     {t.status === 'done' && <span className="text-xs font-bold text-emerald-500 mt-1">✅ {t.duration}분 동안 완료했어요!</span>}
                                     {t.startTime && t.status === 'pending' && <span className="text-xs font-bold text-slate-400 mt-1">🕒 {t.startTime} 시작 · {t.duration}분</span>}
                                     {!t.startTime && t.status === 'pending' && <span className="text-xs font-bold text-slate-400 mt-1">⏱ 예상 {t.duration}분</span>}
